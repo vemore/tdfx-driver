@@ -1,0 +1,17 @@
+SPDX-License-Identifier: GPL-2.0-only
+
+This project is licensed under the terms of the GNU General Public License
+version 2 only, as published by the Free Software Foundation.
+
+The full text of the license is available at:
+https://www.gnu.org/licenses/old-licenses/gpl-2.0.html
+
+Original tdfx DRM driver:
+  Copyright 1999 Precision Insight, Inc., Cedar Park, Texas.
+  Copyright 2000 VA Linux Systems, Inc., Sunnyvale, California.
+
+SLI code ported from xf86-video-tdfx DDX driver:
+  Copyright 3dfx Interactive, Inc.
+
+VSA-100 register definitions ported from xf86-video-tdfx tdfxdefs.h:
+  Copyright 3dfx Interactive, Inc.

@@ -1,0 +1,42 @@
+# Build artifacts
+*.o
+*.ko
+*.ko.unsigned
+*.mod
+*.mod.c
+*.mod.o
+*.order
+*.symvers
+*.cmd
+.*.cmd
+.tmp_versions/
+modules.order
+Module.symvers
+
+# Editor and IDE
+*~
+*.swp
+*.swo
+.vscode/
+.idea/
+*.kate-swp
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Reference repositories (cloned for research, not part of this project)
+refs/
+
+# Test results (generated, machine-specific)
+results/
+
+# Claude Code memory (user-specific)
+.claude/projects/
+
+# Generic Claude Code skills (not project-specific)
+.claude/skills/Agent Development/
+.claude/skills/Hook Development/
+.claude/skills/skill-creator/
+.claude/skills/skills-discovery/
+.claude/skills/memory-safety-patterns/
