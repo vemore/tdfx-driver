@@ -5,13 +5,14 @@
  * Ported from xf86-video-tdfx/src/tdfx_sli.c
  * Original authors: Scott Bertin, 3dfx Interactive
  *
- * This implements 2-chip digital scanline interleave (SLI) only.
- * AA modes, 4-chip configurations, and analog SLI are not supported.
+ * This implements 2-chip and 4-chip digital scanline interleave (SLI).
+ * AA modes and analog SLI are not supported.
  */
 
 #include <linux/module.h>
 #include <linux/pci.h>
 #include <linux/delay.h>
+#include <linux/log2.h>
 #include <linux/mutex.h>
 
 #include <drm/drm_drv.h>
@@ -88,17 +89,16 @@ static int tdfx_map_chip(struct tdfx_chip *chip, struct pci_dev *pdev,
  * tdfx_detect_chips - Detect and map all VSA-100 chips
  * @tdfx_priv: driver private data (pdev must be set)
  *
- * The master is function 0, the slave is function 1 on the same
- * PCI bus/device. Both are enumerated as a multi-function device.
+ * The master is function 0. Slave chips occupy functions 1-3 on the
+ * same PCI bus/device (multi-function device). The Voodoo 5 5500 has
+ * 2 chips (fn 0-1) and the Voodoo 5 6000 has 4 chips (fn 0-3).
  *
  * Returns 0 on success, negative errno on failure.
  */
 int tdfx_detect_chips(struct tdfx_private *tdfx_priv)
 {
 	struct pci_dev *master = tdfx_priv->pdev;
-	struct pci_dev *slave;
-	int ret;
-	unsigned int devfn_slave;
+	int ret, fn;
 
 	tdfx_priv->chip_type = tdfx_detect_chip_type(master->device);
 	tdfx_priv->num_chips = 1;
@@ -118,60 +118,73 @@ int tdfx_detect_chips(struct tdfx_private *tdfx_priv)
 		return 0;
 	}
 
-	/* Look for function 1 (slave) on the same bus/device */
-	devfn_slave = PCI_DEVFN(PCI_SLOT(master->devfn), 1);
-	slave = pci_get_slot(master->bus, devfn_slave);
-	if (!slave) {
+	/* Probe functions 1-3 for additional VSA-100 chips */
+	for (fn = 1; fn < TDFX_MAX_CHIPS; fn++) {
+		unsigned int devfn_slave;
+		struct pci_dev *slave;
+
+		devfn_slave = PCI_DEVFN(PCI_SLOT(master->devfn), fn);
+		slave = pci_get_slot(master->bus, devfn_slave);
+		if (!slave)
+			break;
+
+		/* Verify this function is also a 3dfx VSA-100 */
+		if (slave->vendor != master->vendor ||
+		    !TDFX_IS_NAPALM(slave->device)) {
+			dev_warn(&master->dev,
+				 "fn %d device %04x:%04x is not VSA-100, ignoring\n",
+				 fn, slave->vendor, slave->device);
+			pci_dev_put(slave);
+			break;
+		}
+
+		ret = pci_enable_device(slave);
+		if (ret) {
+			dev_warn(&master->dev,
+				 "failed to enable slave fn %d: %d\n",
+				 fn, ret);
+			pci_dev_put(slave);
+			break;
+		}
+
+		ret = tdfx_map_chip(&tdfx_priv->chips[fn], slave, fn,
+				    &master->dev);
+		if (ret) {
+			dev_warn(&master->dev,
+				 "failed to map slave fn %d, stopping\n", fn);
+			pci_disable_device(slave);
+			pci_dev_put(slave);
+			break;
+		}
+
+		tdfx_priv->num_chips++;
+
+		/*
+		 * We keep a reference in chips[fn].pdev for the
+		 * lifetime of the driver (released in tdfx_hw_fini).
+		 */
+	}
+
+	if (tdfx_priv->num_chips == 1) {
 		dev_info(&master->dev,
-			 "single VSA-100 chip (no slave at fn 1)\n");
-		return 0;
+			 "single VSA-100 chip (Voodoo 4)\n");
+	} else {
+		dev_info(&master->dev,
+			 "%d VSA-100 chips detected (%s)\n",
+			 tdfx_priv->num_chips,
+			 tdfx_priv->num_chips == 4 ?
+			 "Voodoo 5 6000" : "Voodoo 5 5500");
 	}
 
-	/* Verify slave is also a 3dfx VSA-100 */
-	if (slave->vendor != master->vendor ||
-	    !TDFX_IS_NAPALM(slave->device)) {
-		dev_warn(&master->dev,
-			 "fn 1 device %04x:%04x is not VSA-100, ignoring\n",
-			 slave->vendor, slave->device);
-		pci_dev_put(slave);
-		return 0;
-	}
-
-	/* Enable the slave PCI device before mapping its BARs */
-	ret = pci_enable_device(slave);
-	if (ret) {
-		dev_warn(&master->dev,
-			 "failed to enable slave PCI device: %d\n", ret);
-		pci_dev_put(slave);
-		return 0;
-	}
-
-	ret = tdfx_map_chip(&tdfx_priv->chips[1], slave, 1,
-			    &master->dev);
-	if (ret) {
-		dev_warn(&master->dev,
-			 "failed to map slave chip, falling back to single-chip\n");
-		pci_disable_device(slave);
-		pci_dev_put(slave);
-		return 0;
-	}
-
-	tdfx_priv->num_chips = 2;
-	dev_info(&master->dev, "dual VSA-100 detected (Voodoo 5 5500)\n");
-
-	/*
-	 * Note: we do NOT pci_dev_put(slave) here because we keep
-	 * a reference in chips[1].pdev for the lifetime of the driver.
-	 */
 	return 0;
 }
 
 /**
- * tdfx_sli_enable - Enable 2-chip digital scanline interleave
+ * tdfx_sli_enable - Enable multi-chip digital scanline interleave
  * @tdfx_priv: driver private data
  *
- * Ports the TDFXSetupSLI() logic from the DDX driver for the
- * 2-chip digital SLI case (no AA). Programs both chips with the
+ * Ports the TDFXSetupSLI() logic from the DDX driver for 2-chip
+ * and 4-chip digital SLI (no AA). Programs all chips with the
  * correct render/compare/scan masks and video compositing muxes.
  *
  * Returns 0 on success, negative errno on failure.
@@ -181,6 +194,7 @@ int tdfx_sli_enable(struct tdfx_private *tdfx_priv)
 	int i, sli_lines_log2, sli_lines;
 	int sli_render_mask, sli_compare_mask, sli_scan_mask;
 	int n_chips_log2;
+	int num_chips = tdfx_priv->num_chips;
 	u32 v;
 
 	if (!enable_sli) {
@@ -189,7 +203,7 @@ int tdfx_sli_enable(struct tdfx_private *tdfx_priv)
 		return 0;
 	}
 
-	if (tdfx_priv->num_chips < 2) {
+	if (num_chips < 2) {
 		dev_dbg(&tdfx_priv->pdev->dev,
 			"single chip, SLI not applicable\n");
 		return 0;
@@ -201,8 +215,13 @@ int tdfx_sli_enable(struct tdfx_private *tdfx_priv)
 		return -EOPNOTSUPP;
 	}
 
-	/* 2-chip: nChipsLog2 = 1 */
-	n_chips_log2 = 1;
+	if (num_chips != 2 && num_chips != 4) {
+		dev_err(&tdfx_priv->pdev->dev,
+			"unsupported chip count %d for SLI\n", num_chips);
+		return -EOPNOTSUPP;
+	}
+
+	n_chips_log2 = ilog2(num_chips);
 
 	/*
 	 * SLI line granularity: 16 lines for <=768 height, 32 for larger.
@@ -214,7 +233,7 @@ int tdfx_sli_enable(struct tdfx_private *tdfx_priv)
 
 	mutex_lock(&tdfx_priv->sli_mutex);
 
-	for (i = 0; i < tdfx_priv->num_chips; i++) {
+	for (i = 0; i < num_chips; i++) {
 		struct tdfx_chip *chip = &tdfx_priv->chips[i];
 		struct pci_dev *pdev = chip->pdev;
 
@@ -276,6 +295,9 @@ int tdfx_sli_enable(struct tdfx_private *tdfx_priv)
 			     TDFX_CFG_SNOOP_FBIINIT_WR_EN |
 			     (((master_mmio >> 22) & 0x3FF) <<
 			      TDFX_CFG_SNOOP_MEMBASE0_SHIFT);
+			/* 4-chip requires quick swap on slaves (DDX) */
+			if (num_chips > 2)
+				v |= TDFX_CFG_SWAP_QUICK;
 			pci_write_config_dword(pdev,
 					       TDFX_CFG_INIT_ENABLE, v);
 
@@ -293,8 +315,7 @@ int tdfx_sli_enable(struct tdfx_private *tdfx_priv)
 		 * Step 4: Configure CFG_SLI_LFB_CTRL
 		 * Set render/compare/scan masks for LFB SLI.
 		 */
-		sli_render_mask = (tdfx_priv->num_chips - 1)
-				  << sli_lines_log2;
+		sli_render_mask = (num_chips - 1) << sli_lines_log2;
 		sli_compare_mask = i << sli_lines_log2;
 		sli_scan_mask = sli_lines - 1;
 
@@ -327,8 +348,8 @@ int tdfx_sli_enable(struct tdfx_private *tdfx_priv)
 
 		/*
 		 * Step 6: Configure CFG_SLI_AA_MISC (vsync offset)
-		 * Only the slave chip gets a vsync offset to sync
-		 * its scanout to the master.
+		 * All slave chips get a vsync offset to sync
+		 * their scanout to the master.
 		 */
 		if (i > 0) {
 			int vsync_offset_pixels = 7;
@@ -350,23 +371,31 @@ int tdfx_sli_enable(struct tdfx_private *tdfx_priv)
 
 		/*
 		 * Step 7: Configure CFG_VIDEO_CTRL0/1/2
-		 * Set up the digital compositing muxes for 2-chip
-		 * digital SLI (no AA).
+		 * Set up the digital compositing muxes.
+		 *
+		 * 2-chip: master reads slave via AA FIFO.
+		 * 4-chip: master additionally sets AAFIFO_COMPARE_INV
+		 *         to composite data from all 3 slaves.
+		 * (Ported from DDX TDFXSetupSLI, lines 567-608)
 		 */
 		if (i == 0) {
 			/* Master: route slave data through AA FIFO */
-			pci_write_config_dword(pdev,
-				TDFX_CFG_VIDEO_CTRL0,
-				TDFX_CFG_ENHANCED_VIDEO_EN |
+			u32 ctrl0 = TDFX_CFG_ENHANCED_VIDEO_EN |
 				(TDFX_CFG_VIDEO_OTHERMUX_SEL_AAFIFO <<
 				 TDFX_CFG_VIDEO_OTHERMUX_SEL_TRUE_SHIFT) |
 				(TDFX_CFG_VIDEO_OTHERMUX_SEL_PIPE <<
 				 TDFX_CFG_VIDEO_OTHERMUX_SEL_FALSE_SHIFT) |
-				TDFX_CFG_DIVIDE_VIDEO_BY_1);
+				TDFX_CFG_DIVIDE_VIDEO_BY_1;
+
+			if (num_chips == 4)
+				ctrl0 |= TDFX_CFG_SLI_AAFIFO_COMPARE_INV;
+
+			pci_write_config_dword(pdev,
+				TDFX_CFG_VIDEO_CTRL0, ctrl0);
 
 			pci_write_config_dword(pdev,
 				TDFX_CFG_VIDEO_CTRL1,
-				((0x1 << sli_lines_log2) <<
+				(((num_chips - 1) << sli_lines_log2) <<
 				 TDFX_CFG_SLI_RENDERMASK_FETCH_SHIFT) |
 				(0x0 <<
 				 TDFX_CFG_SLI_COMPAREMASK_FETCH_SHIFT) |
@@ -377,9 +406,9 @@ int tdfx_sli_enable(struct tdfx_private *tdfx_priv)
 
 			pci_write_config_dword(pdev,
 				TDFX_CFG_VIDEO_CTRL2,
-				((0x0 << sli_lines_log2) <<
+				(((num_chips - 1) << sli_lines_log2) <<
 				 TDFX_CFG_SLI_RENDERMASK_AAFIFO_SHIFT) |
-				((0x1 << sli_lines_log2) <<
+				((0x0 << sli_lines_log2) <<
 				 TDFX_CFG_SLI_COMPAREMASK_AAFIFO_SHIFT));
 		} else {
 			/* Slave: feed data to master via digital SLI bus */
@@ -395,8 +424,7 @@ int tdfx_sli_enable(struct tdfx_private *tdfx_priv)
 
 			pci_write_config_dword(pdev,
 				TDFX_CFG_VIDEO_CTRL1,
-				(((tdfx_priv->num_chips - 1) <<
-				  sli_lines_log2) <<
+				(((num_chips - 1) << sli_lines_log2) <<
 				 TDFX_CFG_SLI_RENDERMASK_FETCH_SHIFT) |
 				((i << sli_lines_log2) <<
 				 TDFX_CFG_SLI_COMPAREMASK_FETCH_SHIFT) |
@@ -407,8 +435,7 @@ int tdfx_sli_enable(struct tdfx_private *tdfx_priv)
 
 			pci_write_config_dword(pdev,
 				TDFX_CFG_VIDEO_CTRL2,
-				(((tdfx_priv->num_chips - 1) <<
-				  sli_lines_log2) <<
+				(((num_chips - 1) << sli_lines_log2) <<
 				 TDFX_CFG_SLI_RENDERMASK_AAFIFO_SHIFT) |
 				((i << sli_lines_log2) <<
 				 TDFX_CFG_SLI_COMPAREMASK_AAFIFO_SHIFT));

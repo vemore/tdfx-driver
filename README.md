@@ -12,7 +12,7 @@ The original upstream `tdfx` DRM driver only uses one VSA-100, leaving half the 
 | Voodoo 3 | 1 (non-VSA) | N/A |
 | Voodoo 4 4500 | 1 VSA-100 | single-chip only |
 | **Voodoo 5 5500** | **2 VSA-100** | **scanline interleave** |
-| Voodoo 5 6000 | 4 VSA-100 | not yet supported |
+| **Voodoo 5 6000** | **4 VSA-100** | **scanline interleave (4-chip)** |
 
 ## How it works
 

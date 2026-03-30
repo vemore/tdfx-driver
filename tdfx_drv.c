@@ -107,12 +107,16 @@ static int tdfx_hw_init(struct tdfx_private *tdfx_priv)
  */
 static void tdfx_hw_fini(struct tdfx_private *tdfx_priv)
 {
+	int i;
+
 	tdfx_sli_disable(tdfx_priv);
 
-	/* Release the slave PCI device */
-	if (tdfx_priv->num_chips > 1 && tdfx_priv->chips[1].pdev) {
-		pci_disable_device(tdfx_priv->chips[1].pdev);
-		pci_dev_put(tdfx_priv->chips[1].pdev);
+	/* Release all slave PCI devices */
+	for (i = 1; i < tdfx_priv->num_chips; i++) {
+		if (tdfx_priv->chips[i].pdev) {
+			pci_disable_device(tdfx_priv->chips[i].pdev);
+			pci_dev_put(tdfx_priv->chips[i].pdev);
+		}
 	}
 }
 
