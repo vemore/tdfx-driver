@@ -35,8 +35,23 @@
 #include <linux/mutex.h>
 #include <linux/io.h>
 #include <linux/pci.h>
+#include <linux/version.h>
+
+#include <drm/drm_device.h>
 
 #include "tdfx_regs.h"
+
+/*
+ * Kernel 6.2 removed the legacy DRM infrastructure (drm_legacy_pci_init,
+ * DRIVER_LEGACY, .load/.unload callbacks, dev->dev_private).  On older
+ * kernels we keep the original code path; on 6.2+ we use the modern
+ * PCI probe/remove + devm_drm_dev_alloc pattern.
+ */
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 2, 0)
+#define TDFX_USE_LEGACY_DRM 1
+#else
+#define TDFX_USE_LEGACY_DRM 0
+#endif
 
 /* General customization:
  */
@@ -69,6 +84,9 @@ struct tdfx_chip {
 };
 
 struct tdfx_private {
+#if !TDFX_USE_LEGACY_DRM
+	struct drm_device drm;		/* embedded for container_of(); must be first */
+#endif
 	struct drm_device *dev;
 	struct pci_dev *pdev;		/* master PCI device */
 	enum tdfx_chip_type chip_type;
@@ -80,6 +98,13 @@ struct tdfx_private {
 	int sli_lines_log2;
 	struct mutex sli_mutex;
 };
+
+#if !TDFX_USE_LEGACY_DRM
+static inline struct tdfx_private *to_tdfx_private(struct drm_device *dev)
+{
+	return container_of(dev, struct tdfx_private, drm);
+}
+#endif
 
 /* ------------------------------------------------------------------ */
 /* MMIO register access helpers                                       */

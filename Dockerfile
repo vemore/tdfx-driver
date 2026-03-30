@@ -1,4 +1,5 @@
-FROM debian:11-slim
+ARG DEBIAN_VERSION=11
+FROM debian:${DEBIAN_VERSION}-slim
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
@@ -33,6 +34,7 @@ RUN KVER=$(ls /lib/modules/ | head -1) && \
     echo "=== GLOBAL TEXT SYMBOLS ===" && \
     nm tdfx.ko | grep " T " && \
     echo "" && \
-    echo "NOTE: drm_legacy_* symbols are undefined because CONFIG_DRM_LEGACY" && \
-    echo "is not enabled in this kernel config. The module will load correctly" && \
-    echo "on a kernel built with CONFIG_DRM_LEGACY=y (e.g. Debian with real 3DFX hw)."
+    echo "NOTE: If drm_legacy_* symbols appear undefined, this is expected when" && \
+    echo "CONFIG_DRM_LEGACY is not enabled. The module loads on a kernel with" && \
+    echo "CONFIG_DRM_LEGACY=y. On kernels >= 6.2, the modern code path is used" && \
+    echo "and no legacy symbols are referenced."

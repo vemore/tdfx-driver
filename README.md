@@ -30,8 +30,9 @@ In scanline interleave mode, each chip renders alternating bands of scanlines. T
 
 ### Requirements
 
-- Linux kernel 5.4 to 5.18 with `CONFIG_DRM_LEGACY=y`
-- Kernel headers for your running kernel
+- Linux kernel 5.4+ with kernel headers
+- Kernels 5.4 -- 5.18: requires `CONFIG_DRM_LEGACY=y` (legacy DRM path)
+- Kernels 6.2+: uses modern PCI probe/remove path (no legacy DRM needed)
 - GCC, make
 
 ### On the target machine (Debian stable)
@@ -42,14 +43,25 @@ make
 sudo insmod tdfx.ko
 ```
 
-### Cross-compile with Docker (Debian 11)
+### Cross-compile with Docker
+
+The Dockerfile accepts a `DEBIAN_VERSION` build-arg to target different Debian releases:
 
 ```bash
-docker build -t tdfx-build .
-docker run --rm tdfx-build cat /build/tdfx.ko > tdfx.ko
+# Debian 11 (kernel ~5.10, legacy DRM path)
+docker build --build-arg DEBIAN_VERSION=11 -t tdfx-deb11 .
+
+# Debian 12 (kernel ~6.1, legacy DRM path)
+docker build --build-arg DEBIAN_VERSION=12 -t tdfx-deb12 .
+
+# Debian 13 (kernel ~6.12, modern DRM path)
+docker build --build-arg DEBIAN_VERSION=13 -t tdfx-deb13 .
+
+# Extract the module
+docker run --rm tdfx-deb13 cat /build/tdfx.ko > tdfx.ko
 ```
 
-Note: the Debian 11 default kernel does not enable `CONFIG_DRM_LEGACY`, so modpost will emit warnings about undefined `drm_legacy_*` symbols. These resolve at load time on a kernel built with `CONFIG_DRM_LEGACY=y`.
+Note: on Debian 11/12, modpost may emit warnings about undefined `drm_legacy_*` symbols if `CONFIG_DRM_LEGACY` is not enabled in the build kernel's config. These resolve at load time on a kernel built with `CONFIG_DRM_LEGACY=y`. On Debian 13+, the modern code path is used and no legacy symbols are referenced.
 
 ## Installation
 
@@ -140,11 +152,10 @@ docs/
 
 ## Kernel compatibility
 
-| Kernel | Status |
-|--------|--------|
-| 5.4.x -- 5.18.x | Supported (`DRIVER_LEGACY` + `drm_legacy_*` APIs available) |
-| 5.19.x -- 6.1.x | May work (`.load`/`.unload` callbacks being removed) |
-| 6.2+ | Not supported (`drm_legacy_*` removed from mainline) |
+| Kernel | Status | Code path |
+|--------|--------|-----------|
+| 5.4.x -- 6.1.x | Supported (requires `CONFIG_DRM_LEGACY=y`) | Legacy (`drm_legacy_pci_init`, `.load`/`.unload`) |
+| 6.2+ | Supported | Modern (`pci_driver.probe`/`.remove`, `devm_drm_dev_alloc`) |
 
 ## License
 
